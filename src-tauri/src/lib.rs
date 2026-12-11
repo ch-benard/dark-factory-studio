@@ -1,6 +1,7 @@
 mod commands;
 mod state;
 mod watchers;
+mod wsl;
 
 use state::AppState;
 
@@ -11,11 +12,16 @@ pub fn run() {
         .manage(AppState::default())
         .setup(|app| {
             watchers::start_sqlite_watcher(app.handle().clone());
+            watchers::start_telemetry_watcher(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::set_project_path,
-            commands::read_plan
+            commands::read_plan,
+            commands::write_plan,
+            commands::get_git_diff,
+            commands::run_factory,
+            commands::stop_factory
         ])
         .run(tauri::generate_context!())
         .expect("Erreur au démarrage de Dark Factory Studio");
