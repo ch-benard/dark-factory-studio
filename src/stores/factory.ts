@@ -13,6 +13,9 @@ export interface OpenCodeSyncPayload {
     contextUsed: number;
   };
   dbConnected: boolean;
+  debugError?: string | null;
+  computedTps?: number;
+  activeModel?: string;
 }
 
 export interface RunnerLogPayload {
@@ -33,6 +36,24 @@ export interface GitDiffPayload {
   stashCount: number;
 }
 
+export interface SubagentToolCall {
+  id: string;
+  tool: string;
+  status: 'running' | 'completed' | 'error';
+  summary: string;
+  outputPreview: string | null;
+}
+
+export interface SessionInspection {
+  sessionId: string;
+  agentName: string;
+  title: string;
+  verdict: 'VALIDÉ' | 'À CORRIGER' | null;
+  finalMessage: string;
+  modifiedFiles: string[];
+  toolCalls: SubagentToolCall[];
+}
+
 export const useFactoryStore = defineStore('factory', () => {
   const projectPath = ref<string | null>(null);
   const specs = ref<string[]>([]);
@@ -41,10 +62,14 @@ export const useFactoryStore = defineStore('factory', () => {
   const isRunning = ref(false);
   const activeMode = ref<string | null>(null);
   const logs = ref<RunnerLogPayload[]>([]);
-  const lastError = ref<string | null>(null);
+  const dbDebugError = ref<string | null>(null);
+  const customPrompt = ref<string>('');
+
+  const inspectedSession = ref<SessionInspection | null>(null);
+  const isInspecting = ref(false);
 
   const gitInfo = ref<GitDiffPayload>({
-    branch: '',
+    branch: '—',
     diff: '',
     filesChanged: 0,
     stashCount: 0,
@@ -59,19 +84,27 @@ export const useFactoryStore = defineStore('factory', () => {
   });
 
   const events = ref<AgentEvent[]>([]);
+  let gitPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  async function refreshGit() {
+    if (!projectPath.value) return;
+    try {
+      gitInfo.value = await invoke<GitDiffPayload>('get_git_diff');
+    } catch {
+      // Ignore les erreurs transitoires pendant un commit
+    }
+  }
 
   async function selectProject(path: string) {
-    lastError.value = null;
     specs.value = await invoke<string[]>('set_project_path', { path });
     projectPath.value = path;
     selectedSpec.value = specs.value[0] ?? null;
     planContent.value = await invoke<string>('read_plan');
-    await refreshGitDiff();
-  }
+    inspectedSession.value = null;
+    await refreshGit();
 
-  async function refreshPlan() {
-    if (!projectPath.value) return;
-    planContent.value = await invoke<string>('read_plan');
+    if (gitPollTimer) clearInterval(gitPollTimer);
+    gitPollTimer = setInterval(refreshGit, 5000);
   }
 
   async function savePlan() {
@@ -79,21 +112,37 @@ export const useFactoryStore = defineStore('factory', () => {
     await invoke('write_plan', { content: planContent.value });
   }
 
-  async function refreshGitDiff() {
-    if (!projectPath.value) return;
+  async function startRun(mode: 'plan' | 'run' | 'resume') {
+    logs.value = [];
+    inspectedSession.value = null;
     try {
-      gitInfo.value = await invoke<GitDiffPayload>('get_git_diff');
-    } catch {
-      // Ignore si pas encore de commit ou branche develop absente
+      await invoke('run_factory', {
+        mode,
+        specFile: selectedSpec.value,
+        customPrompt: null,
+      });
+    } catch (err) {
+      logs.value.push({ stream: 'stderr', line: String(err) });
     }
   }
 
-  async function startRun(mode: 'plan' | 'run' | 'resume') {
-    lastError.value = null;
+  async function sendCustomPrompt(overrideText?: string) {
+    const promptToSend = (overrideText ?? customPrompt.value).trim();
+    if (!promptToSend) return;
+
+    logs.value = [];
+    inspectedSession.value = null;
     try {
-      await invoke('run_factory', { mode, specFile: selectedSpec.value });
+      await invoke('run_factory', {
+        mode: 'custom',
+        specFile: selectedSpec.value,
+        customPrompt: promptToSend,
+      });
+      if (!overrideText) {
+        customPrompt.value = '';
+      }
     } catch (err) {
-      lastError.value = String(err);
+      logs.value.push({ stream: 'stderr', line: String(err) });
     }
   }
 
@@ -101,42 +150,65 @@ export const useFactoryStore = defineStore('factory', () => {
     try {
       await invoke('stop_factory');
     } catch (err) {
-      lastError.value = String(err);
+      logs.value.push({ stream: 'stderr', line: String(err) });
     }
   }
 
-  function clearLogs() {
-    logs.value = [];
+  async function inspectAgentSession(sessionId: string) {
+    isInspecting.value = true;
+    try {
+      inspectedSession.value = await invoke<SessionInspection>('inspect_session', { sessionId });
+    } catch (err) {
+      logs.value.push({ stream: 'stderr', line: `Inspection impossible : ${String(err)}` });
+    } finally {
+      isInspecting.value = false;
+    }
+  }
+
+  function closeInspection() {
+    inspectedSession.value = null;
   }
 
   async function initListeners() {
     await listen<OpenCodeSyncPayload>('opencode-sync', (event) => {
       events.value = event.payload.events;
       telemetry.value.contextUsed = event.payload.tokens.contextUsed;
+      dbDebugError.value = event.payload.debugError ?? null;
+
+      if (telemetry.value.tokensPerSecond === 0 && (event.payload.computedTps ?? 0) > 0) {
+        telemetry.value.tokensPerSecond = event.payload.computedTps!;
+      }
+      if (telemetry.value.activeModel === 'idle' && event.payload.activeModel) {
+        telemetry.value.activeModel = event.payload.activeModel;
+      }
     });
 
     await listen<{ online: boolean; tokensPerSecond: number; activeModel: string }>(
       'minisforum-telemetry',
       (event) => {
         telemetry.value.online = event.payload.online;
-        telemetry.value.tokensPerSecond = event.payload.tokensPerSecond;
-        telemetry.value.activeModel = event.payload.activeModel as TelemetryData['activeModel'];
+        if (event.payload.tokensPerSecond > 0) {
+          telemetry.value.tokensPerSecond = event.payload.tokensPerSecond;
+        }
+        if (event.payload.activeModel && event.payload.activeModel !== 'idle') {
+          telemetry.value.activeModel = event.payload.activeModel;
+        }
       }
     );
 
     await listen<RunnerLogPayload>('runner-log', (event) => {
       logs.value.push(event.payload);
       if (logs.value.length > 300) {
-        logs.value.splice(0, logs.value.length - 300);
+        logs.value.shift();
       }
     });
 
-    await listen<RunnerStatusPayload>('runner-status', (event) => {
+    await listen<RunnerStatusPayload>('runner-status', async (event) => {
       isRunning.value = event.payload.isRunning;
       activeMode.value = event.payload.mode;
-      if (!event.payload.isRunning) {
-        refreshPlan();
-        refreshGitDiff();
+      if (!event.payload.isRunning && projectPath.value) {
+        planContent.value = await invoke<string>('read_plan');
+        await refreshGit();
       }
     });
   }
@@ -149,17 +221,21 @@ export const useFactoryStore = defineStore('factory', () => {
     isRunning,
     activeMode,
     logs,
-    lastError,
+    dbDebugError,
+    customPrompt,
     gitInfo,
     telemetry,
     events,
+    inspectedSession,
+    isInspecting,
     selectProject,
-    refreshPlan,
     savePlan,
-    refreshGitDiff,
     startRun,
+    sendCustomPrompt,
     stopRun,
-    clearLogs,
+    refreshGit,
+    inspectAgentSession,
+    closeInspection,
     initListeners,
   };
 });

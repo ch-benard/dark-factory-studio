@@ -3,13 +3,16 @@ export interface TelemetryData {
   tokensPerSecond: number;
   contextUsed: number;
   contextMax: number;
-  activeModel: 'qwen4' | 'qwen4-fast' | 'idle';
+  activeModel: string;
 }
 
 export interface AgentEvent {
   id: string;
+  sessionId: string;
+  parentSessionId: string | null;
   agent: string;
   action: string;
+  toolName: string | null;
   status: 'running' | 'completed' | 'error';
-  timestamp: string;
+  timestamp: number;
 }
