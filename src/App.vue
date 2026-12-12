@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
+import { check } from '@tauri-apps/plugin-updater';
+import { relaunch } from '@tauri-apps/plugin-process';
+import { getVersion } from '@tauri-apps/api/app';
 import {
   Cpu,
   Play,
@@ -27,6 +30,44 @@ import { useFactoryStore } from './stores/factory';
 const store = useFactoryStore();
 const planSavedFeedback = ref(false);
 
+// --- Version & mise à jour automatique ---
+const appVersion = ref('');
+type UpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'up-to-date' | 'error';
+const updateState = ref<UpdateState>('idle');
+const pendingUpdate = ref<{ version: string; downloadAndInstall: () => Promise<void> } | null>(null);
+
+onMounted(async () => {
+  appVersion.value = await getVersion().catch(() => '');
+  checkForUpdate();
+});
+
+async function checkForUpdate() {
+  updateState.value = 'checking';
+  try {
+    const update = await check();
+    if (update) {
+      pendingUpdate.value = { version: update.version, downloadAndInstall: update.downloadAndInstall };
+      updateState.value = 'available';
+    } else {
+      updateState.value = 'up-to-date';
+    }
+  } catch {
+    // Pas de réseau, endpoint non configuré, etc. : on reste discret
+    updateState.value = 'error';
+  }
+}
+
+async function installUpdate() {
+  if (!pendingUpdate.value) return;
+  updateState.value = 'downloading';
+  try {
+    await pendingUpdate.value.downloadAndInstall();
+    await relaunch();
+  } catch {
+    updateState.value = 'error';
+  }
+}
+
 const rightTab = ref<'diff' | 'plan' | 'logs'>('diff');
 const logsContainer = ref<HTMLElement | null>(null);
 
@@ -45,6 +86,16 @@ const quickPresets = [
 
 onMounted(() => {
   store.initListeners();
+});
+
+const updateLabel = computed(() => {
+  switch (updateState.value) {
+    case 'checking': return 'Vérification…';
+    case 'up-to-date': return 'À jour';
+    case 'error': return 'Mise à jour indisponible';
+    case 'downloading': return 'Installation…';
+    default: return '';
+  }
 });
 
 const contextPercent = computed(() =>
@@ -571,5 +622,26 @@ function lineClass(line: string) {
         </div>
       </div>
     </Transition>
+
+    <!-- FOOTER : Version & mise à jour -->
+    <footer class="h-7 border-t border-zinc-800/80 bg-zinc-900/60 px-4 flex items-center justify-between shrink-0 text-[11px] text-zinc-500">
+      <span class="font-mono">v{{ appVersion }}</span>
+      <div class="flex items-center gap-2">
+        <button
+          v-if="updateState === 'available' && pendingUpdate"
+          @click="installUpdate"
+          class="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/25 transition"
+        >
+          <Sparkles class="w-3 h-3" />
+          Mettre à jour vers v{{ pendingUpdate.version }}
+        </button>
+        <span v-else-if="updateState !== 'idle'" class="flex items-center gap-1">
+          <Loader2 v-if="updateState === 'checking' || updateState === 'downloading'" class="w-3 h-3 animate-spin" />
+          <CheckCircle2 v-else-if="updateState === 'up-to-date'" class="w-3 h-3 text-emerald-500" />
+          <AlertTriangle v-else class="w-3 h-3 text-amber-500" />
+          {{ updateLabel }}
+        </span>
+      </div>
+    </footer>
   </div>
 </template>

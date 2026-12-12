@@ -30,6 +30,21 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM3QURERUZERUU4NzYyREQKUldUZFlvZnUvZDZ0Ti96aFUwTnlaWE4wYVZsb2F6cWNJU2FseXlyYzhsYlZTMzBXUU5qTC9EQ3EK",
+      "endpoints": [
+        "https://github.com/ch-benard/dark-factory-studio/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
