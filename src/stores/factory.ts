@@ -77,7 +77,8 @@ export const useFactoryStore = defineStore('factory', () => {
 
   const telemetry = ref<TelemetryData>({
     online: false,
-    tokensPerSecond: 0,
+    gpuTps: 0,
+    sessionAvgTps: 0,
     contextUsed: 0,
     contextMax: 32768,
     activeModel: 'idle',
@@ -185,8 +186,8 @@ export const useFactoryStore = defineStore('factory', () => {
       telemetry.value.contextUsed = event.payload.tokens.contextUsed;
       dbDebugError.value = event.payload.debugError ?? null;
 
-      if (telemetry.value.tokensPerSecond === 0 && (event.payload.computedTps ?? 0) > 0) {
-        telemetry.value.tokensPerSecond = event.payload.computedTps!;
+      if ((event.payload.computedTps ?? 0) > 0) {
+        telemetry.value.sessionAvgTps = event.payload.computedTps!;
       }
       if (telemetry.value.activeModel === 'idle' && event.payload.activeModel) {
         telemetry.value.activeModel = event.payload.activeModel;
@@ -197,9 +198,7 @@ export const useFactoryStore = defineStore('factory', () => {
       'minisforum-telemetry',
       (event) => {
         telemetry.value.online = event.payload.online;
-        if (event.payload.tokensPerSecond > 0) {
-          telemetry.value.tokensPerSecond = event.payload.tokensPerSecond;
-        }
+        telemetry.value.gpuTps = event.payload.tokensPerSecond;
         if (event.payload.activeModel && event.payload.activeModel !== 'idle') {
           telemetry.value.activeModel = event.payload.activeModel;
         }

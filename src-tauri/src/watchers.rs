@@ -266,10 +266,10 @@ if (sessions.length > 0) {
     if (totalGenMs > 200) {
       // Le temps cumulé de génération (firstToken -> completed) reflète le temps réel passé par le GPU
       const rawTps = pOut / (totalGenMs / 1000);
-      computedTps = Math.round(Math.min(rawTps, 65) * 10) / 10;
+      computedTps = Math.round(rawTps * 10) / 10;
     } else {
       const sessDurationSec = Math.max(1, (Number(primary.time_updated || 0) - Number(primary.time_created || 0)) / 1000);
-      computedTps = Math.round(Math.min(pOut / sessDurationSec, 65) * 10) / 10;
+      computedTps = Math.round((pOut / sessDurationSec) * 10) / 10;
     }
   }
 
@@ -467,8 +467,7 @@ fn poll_sqlite_local(project_filter: Option<String>) -> Result<OpenCodeSyncPaylo
         latest_ctx = if sess_ctx > 32768 { sess_ctx % 32768 } else { sess_ctx };
         if primary.7 > 0 {
             let dur_sec = ((primary.10 - primary.9).max(1000) as f64) / 1000.0;
-            let raw = (primary.7 as f64 / dur_sec).min(65.0);
-            computed_tps = (raw * 10.0).round() / 10.0;
+            computed_tps = ((primary.7 as f64 / dur_sec) * 10.0).round() / 10.0;
         }
     }
 
