@@ -1,0 +1,79 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (e.g. 0.2.0, without the v prefix)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Validate version format
+        run: |
+          if ! [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '${{ inputs.version }}' (expected e.g. 0.2.0)"
+            exit 1
+          fi
+
+      - name: Check the tag does not already exist
+        run: |
+          git fetch --tags
+          if git rev-parse -q --verify "refs/tags/v${{ inputs.version }}" > /dev/null; then
+            echo "::error::Tag v${{ inputs.version }} already exists"
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Bump version in package.json, tauri.conf.json, Cargo.toml and Cargo.lock
+        run: |
+          pnpm version "${{ inputs.version }}" --no-git-tag-version
+          jq '.version = $v' --arg v "${{ inputs.version }}" \
+            src-tauri/tauri.conf.json > src-tauri/tauri.conf.json.tmp
+          mv src-tauri/tauri.conf.json.tmp src-tauri/tauri.conf.json
+          sed -i "0,/^version = .*/s//version = \"${{ inputs.version }}\"/" src-tauri/Cargo.toml
+          sed -i "/^name = \"dark-factory-studio\"/{n;s/^version = .*/version = \"${{ inputs.version }}\"/}" src-tauri/Cargo.lock
+
+      - name: Commit and push to develop
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git commit -m "chore(release): v${{ inputs.version }}"
+          git push origin develop
+
+      - name: Create or update the release PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR_NUMBER=$(gh pr list --base main --head develop --state open --json number --jq '.[0].number')
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr comment "$PR_NUMBER" \
+              --body "Release PR updated for **v${{ inputs.version }}**."
+          else
+            BODY=$(printf 'Merge `develop` into `main` to release **v%s**.\n\nOnce merged, the **Release** workflow tags `v%s` and builds the Windows, Linux and macOS installers attached to the GitHub release.' \
+              "${{ inputs.version }}" "${{ inputs.version }}")
+            gh pr create --base main --head develop \
+              --title "Release v${{ inputs.version }}" \
+              --body "$BODY"
+          fi
