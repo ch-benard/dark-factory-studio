@@ -20,6 +20,7 @@ pub fn run() {
             commands::read_plan,
             commands::write_plan,
             commands::get_git_diff,
+            commands::inspect_session,
             commands::run_factory,
             commands::stop_factory
         ])
