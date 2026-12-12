@@ -165,7 +165,7 @@ function lineClass(line: string) {
         <div class="p-2.5 border-b border-zinc-800/80 grid grid-cols-3 gap-1.5 shrink-0">
           <button
             @click="store.startRun('plan')"
-            :disabled="!store.projectPath || store.isRunning"
+            :disabled="!store.projectPath || !store.selectedSpec || store.isRunning"
             class="flex items-center justify-center gap-1 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs py-1.5 rounded font-medium transition cursor-pointer"
           >
             <Play class="w-3 h-3 text-cyan-400" /> Plan

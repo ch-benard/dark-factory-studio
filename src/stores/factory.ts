@@ -112,6 +112,16 @@ export const useFactoryStore = defineStore('factory', () => {
     await invoke('write_plan', { content: planContent.value });
   }
 
+  function formatInvokeError(err: unknown): string {
+    if (err instanceof Error) return err.message;
+    if (typeof err === 'string') return err;
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
+    }
+  }
+
   async function startRun(mode: 'plan' | 'run' | 'resume') {
     logs.value = [];
     inspectedSession.value = null;
@@ -122,7 +132,7 @@ export const useFactoryStore = defineStore('factory', () => {
         customPrompt: null,
       });
     } catch (err) {
-      logs.value.push({ stream: 'stderr', line: String(err) });
+      logs.value.push({ stream: 'stderr', line: formatInvokeError(err) });
     }
   }
 
@@ -142,7 +152,7 @@ export const useFactoryStore = defineStore('factory', () => {
         customPrompt.value = '';
       }
     } catch (err) {
-      logs.value.push({ stream: 'stderr', line: String(err) });
+      logs.value.push({ stream: 'stderr', line: formatInvokeError(err) });
     }
   }
 
