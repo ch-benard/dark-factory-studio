@@ -23,7 +23,7 @@ jobs:
           VERSION=$(jq -r .version src-tauri/tauri.conf.json)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           MSG=$(git log -1 --pretty=%s)
-          if [[ ! "$MSG" =~ ^chore\(release\): v ]] && [[ ! "$MSG" =~ ^Release\ v ]]; then
+          if [[ ! "$MSG" =~ ^chore\(release\):\ v ]] && [[ ! "$MSG" =~ ^Release\ v ]]; then
             echo "Last commit is not a release commit ('$MSG'), skipping release."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
