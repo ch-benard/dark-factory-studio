@@ -59,8 +59,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
-          git commit -m "chore(release): v${{ inputs.version }}"
-          git push origin develop
+          if git diff --cached --quiet; then
+            echo "Version already bumped to v${{ inputs.version }}, nothing to commit."
+          else
+            git commit -m "chore(release): v${{ inputs.version }}"
+            git push origin develop
+          fi
 
       - name: Create or update the release PR
         env:
@@ -71,7 +75,7 @@ jobs:
             gh pr comment "$PR_NUMBER" \
               --body "Release PR updated for **v${{ inputs.version }}**."
           else
-            BODY=$(printf 'Merge `develop` into `main` to release **v%s**.\n\nOnce merged, the **Release** workflow tags `v%s` and builds the Windows, Linux and macOS installers attached to the GitHub release.' \
+            BODY=$(printf 'Merge `develop` into `main` to release **v%s**.\n\nOnce merged, the **Release** workflow tags `v%s` and builds the Windows, Linux and macOS installers attached to the GitHub release.\n\n> ⚠️ Use **Squash and merge** or **Rebase and merge** (not a merge commit): the release workflow only triggers on commits whose message starts with `chore(release): v`.' \
               "${{ inputs.version }}" "${{ inputs.version }}")
             gh pr create --base main --head develop \
               --title "Release v${{ inputs.version }}" \
