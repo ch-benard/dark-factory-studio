@@ -68,14 +68,14 @@ pub fn set_project_path(path: String, state: State<'_, AppState>) -> Result<Vec<
 
     let specs_dir = root.join("specs");
     let mut specs = Vec::new();
-    if specs_dir.exists() {
-        if let Ok(entries) = fs::read_dir(specs_dir) {
-            for entry in entries.flatten() {
-                if entry.path().extension().and_then(|s| s.to_str()) == Some("md") {
-                    if let Some(name) = entry.file_name().to_str() {
-                        specs.push(name.to_string());
-                    }
-                }
+    if specs_dir.exists()
+        && let Ok(entries) = fs::read_dir(specs_dir)
+    {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|s| s.to_str()) == Some("md")
+                && let Some(name) = entry.file_name().to_str()
+            {
+                specs.push(name.to_string());
             }
         }
     }
@@ -323,7 +323,8 @@ fn inspect_session_local(session_id: &str) -> Result<SessionInspectionPayload, S
 
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(&db_path, flags).map_err(|e| e.to_string())?;
-    conn.busy_timeout(Duration::from_millis(500)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_millis(500))
+        .map_err(|e| e.to_string())?;
 
     let (title, sess_agent): (String, Option<String>) = conn
         .query_row(
@@ -387,10 +388,10 @@ fn inspect_session_local(session_id: &str) -> Result<SessionInspectionPayload, S
         };
 
         if ptype == "text" {
-            if let Some(txt) = p.get("text").and_then(|v| v.as_str()) {
-                if !txt.trim().is_empty() {
-                    final_message = txt.trim().to_string();
-                }
+            if let Some(txt) = p.get("text").and_then(|v| v.as_str())
+                && !txt.trim().is_empty()
+            {
+                final_message = txt.trim().to_string();
             }
         } else if ptype == "tool" || ptype == "tool-invocation" {
             let tool = p
@@ -422,12 +423,11 @@ fn inspect_session_local(session_id: &str) -> Result<SessionInspectionPayload, S
                 .or_else(|| inp.get("file"))
                 .and_then(|v| v.as_str());
 
-            if matches!(tool, "write" | "edit" | "patch" | "multiedit") {
-                if let Some(path_str) = target {
-                    if !modified_files.contains(&path_str.to_string()) {
-                        modified_files.push(path_str.to_string());
-                    }
-                }
+            if matches!(tool, "write" | "edit" | "patch" | "multiedit")
+                && let Some(path_str) = target
+                && !modified_files.contains(&path_str.to_string())
+            {
+                modified_files.push(path_str.to_string());
             }
 
             let summary = if let Some(path_str) = target {
@@ -463,7 +463,10 @@ fn inspect_session_local(session_id: &str) -> Result<SessionInspectionPayload, S
     }
 
     let upper = final_message.to_uppercase();
-    let verdict = if upper.contains("À CORRIGER") || upper.contains("A CORRIGER") || upper.contains("BLOQUANT") {
+    let verdict = if upper.contains("À CORRIGER")
+        || upper.contains("A CORRIGER")
+        || upper.contains("BLOQUANT")
+    {
         Some("À CORRIGER".to_string())
     } else if upper.contains("VALIDÉ") || upper.contains("VALIDE") || upper.contains("APPROUVÉ") {
         Some("VALIDÉ".to_string())
