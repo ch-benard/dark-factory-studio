@@ -76,10 +76,10 @@ fn extract_key_from_env_str(content: &str) -> Option<String> {
 
 fn load_llama_api_key(project_path: Option<&PathBuf>) -> Option<String> {
     for env_var in ["LLAMA_API_KEY", "OPENAI_API_KEY", "MINISFORUM_API_KEY"] {
-        if let Ok(val) = std::env::var(env_var) {
-            if !val.trim().is_empty() {
-                return Some(val.trim().to_string());
-            }
+        if let Ok(val) = std::env::var(env_var)
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_string());
         }
     }
 
@@ -99,10 +99,10 @@ fn load_llama_api_key(project_path: Option<&PathBuf>) -> Option<String> {
     }
 
     for env_path in candidates {
-        if let Ok(content) = fs::read_to_string(&env_path) {
-            if let Some(key) = extract_key_from_env_str(&content) {
-                return Some(key);
-            }
+        if let Ok(content) = fs::read_to_string(&env_path)
+            && let Some(key) = extract_key_from_env_str(&content)
+        {
+            return Some(key);
         }
     }
 
@@ -366,7 +366,9 @@ console.log(JSON.stringify({
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000);
 
-    let mut child = cmd.spawn().map_err(|e| format!("wsl.exe spawn err: {}", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("wsl.exe spawn err: {}", e))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(js_script.as_bytes())
@@ -380,7 +382,10 @@ console.log(JSON.stringify({
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Err(format!("WSL node err ({}): {} {}", output.status, stderr, stdout));
+        return Err(format!(
+            "WSL node err ({}): {} {}",
+            output.status, stderr, stdout
+        ));
     }
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
@@ -390,7 +395,8 @@ console.log(JSON.stringify({
         .find(|l| l.trim().starts_with('{'))
         .ok_or_else(|| format!("Sortie non-JSON de node: {}", stdout_str.trim()))?;
 
-    serde_json::from_str(json_line).map_err(|e| format!("JSON parse err: {} | raw: {}", e, json_line))
+    serde_json::from_str(json_line)
+        .map_err(|e| format!("JSON parse err: {} | raw: {}", e, json_line))
 }
 
 fn strip_repo_prefix(text: &str, repo_root: &str) -> String {
@@ -416,7 +422,8 @@ fn poll_sqlite_local(project_filter: Option<String>) -> Result<OpenCodeSyncPaylo
 
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(&db_path, flags).map_err(|e| e.to_string())?;
-    conn.busy_timeout(Duration::from_millis(500)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(Duration::from_millis(500))
+        .map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare(
@@ -427,7 +434,21 @@ fn poll_sqlite_local(project_filter: Option<String>) -> Result<OpenCodeSyncPaylo
 
     let norm_filter = project_filter.map(|p| p.trim_end_matches(['/', '\\']).to_string());
 
-    let sessions: Vec<(String, Option<String>, String, String, Option<String>, Option<String>, u64, u64, u64, i64, i64)> = stmt
+    type SessionRow = (
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        u64,
+        u64,
+        u64,
+        i64,
+        i64,
+    );
+
+    let sessions: Vec<SessionRow> = stmt
         .query_map([], |row| {
             Ok((
                 row.get(0)?,
@@ -464,7 +485,11 @@ fn poll_sqlite_local(project_filter: Option<String>) -> Result<OpenCodeSyncPaylo
             active_model = m.clone();
         }
         let sess_ctx = primary.6 + primary.8;
-        latest_ctx = if sess_ctx > 32768 { sess_ctx % 32768 } else { sess_ctx };
+        latest_ctx = if sess_ctx > 32768 {
+            sess_ctx % 32768
+        } else {
+            sess_ctx
+        };
         if primary.7 > 0 {
             let dur_sec = ((primary.10 - primary.9).max(1000) as f64) / 1000.0;
             computed_tps = ((primary.7 as f64 / dur_sec) * 10.0).round() / 10.0;
@@ -474,7 +499,9 @@ fn poll_sqlite_local(project_filter: Option<String>) -> Result<OpenCodeSyncPaylo
     let mut events = Vec::new();
     let (mut tot_in, mut tot_cache, mut tot_out) = (0u64, 0u64, 0u64);
 
-    for (sess_id, parent_id, title, dir, sess_agent, _, tin, tout, tcache, _, _) in sessions.iter().take(12) {
+    for (sess_id, parent_id, title, dir, sess_agent, _, tin, tout, tcache, _, _) in
+        sessions.iter().take(12)
+    {
         tot_in += tin;
         tot_out += tout;
         tot_cache += tcache;
@@ -598,7 +625,7 @@ fn poll_sqlite_local(project_filter: Option<String>) -> Result<OpenCodeSyncPaylo
         }
     }
 
-    events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    events.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
     events.truncate(60);
 
     Ok(OpenCodeSyncPayload {
@@ -662,15 +689,12 @@ fn parse_prom_metric(metrics_text: &str, metric_name: &str) -> Option<f64> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.starts_with(metric_name) {
-            let after_name = &trimmed[metric_name.len()..];
-            if after_name.starts_with(' ') || after_name.starts_with('{') {
-                if let Some(val_str) = trimmed.split_whitespace().last() {
-                    if let Ok(val) = val_str.parse::<f64>() {
-                        return Some(val);
-                    }
-                }
-            }
+        if let Some(after_name) = trimmed.strip_prefix(metric_name)
+            && (after_name.starts_with(' ') || after_name.starts_with('{'))
+            && let Some(val_str) = trimmed.split_whitespace().last()
+            && let Ok(val) = val_str.parse::<f64>()
+        {
+            return Some(val);
         }
     }
     None
@@ -726,8 +750,14 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                     {
                         if resp.status().is_success() {
                             if let Ok(text) = resp.text().await {
-                                let current_total = parse_prom_metric(&text, "llamacpp:tokens_predicted_total")
-                                    .or_else(|| parse_prom_metric(&text, "llamacpp_tokens_predicted_total"));
+                                let current_total =
+                                    parse_prom_metric(&text, "llamacpp:tokens_predicted_total")
+                                        .or_else(|| {
+                                            parse_prom_metric(
+                                                &text,
+                                                "llamacpp_tokens_predicted_total",
+                                            )
+                                        });
 
                                 if let Some(curr) = current_total {
                                     let now = Instant::now();
@@ -747,59 +777,62 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                         }
                     }
 
-                    if !unauthorized {
-                        if let Ok(resp) = client
+                    if !unauthorized
+                        && let Ok(resp) = client
                             .get("http://192.168.1.133:8080/slots")
                             .bearer_auth(&key)
                             .send()
                             .await
-                        {
-                            if resp.status().is_success() {
-                                if let Ok(slots) = resp.json::<Value>().await {
-                                    if let Some(arr) = slots.as_array() {
-                                        let mut slot_tps_sum = 0.0;
-                                        let now = Instant::now();
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(slots) = resp.json::<Value>().await
+                                && let Some(arr) = slots.as_array()
+                            {
+                                let mut slot_tps_sum = 0.0;
+                                let now = Instant::now();
 
-                                        for slot in arr {
-                                            if let Some(m) = slot.get("model").and_then(|v| v.as_str()) {
-                                                if !m.is_empty() {
-                                                    model = m.to_string();
-                                                }
-                                            }
-                                            let slot_id = slot.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-                                            let is_processing = slot
-                                                .get("is_processing")
-                                                .or_else(|| slot.get("state"))
-                                                .map(|v| v.as_bool().unwrap_or_else(|| v.as_u64().unwrap_or(0) > 0))
-                                                .unwrap_or(false);
+                                for slot in arr {
+                                    if let Some(m) = slot.get("model").and_then(|v| v.as_str())
+                                        && !m.is_empty()
+                                    {
+                                        model = m.to_string();
+                                    }
+                                    let slot_id =
+                                        slot.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    let is_processing = slot
+                                        .get("is_processing")
+                                        .or_else(|| slot.get("state"))
+                                        .map(|v| {
+                                            v.as_bool()
+                                                .unwrap_or_else(|| v.as_u64().unwrap_or(0) > 0)
+                                        })
+                                        .unwrap_or(false);
 
-                                            let n_decoded = slot
-                                                .pointer("/next_token/0/n_decoded")
-                                                .or_else(|| slot.get("n_decoded"))
-                                                .and_then(|v| v.as_u64())
-                                                .unwrap_or(0);
+                                    let n_decoded = slot
+                                        .pointer("/next_token/0/n_decoded")
+                                        .or_else(|| slot.get("n_decoded"))
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0);
 
-                                            if let Some((prev_dec, t0)) = slot_prev_decoded.get(&slot_id) {
-                                                let dt = now.duration_since(*t0).as_secs_f64();
-                                                if dt > 0.1 && n_decoded > *prev_dec {
-                                                    slot_tps_sum += (n_decoded - *prev_dec) as f64 / dt;
-                                                }
-                                            }
-                                            if is_processing || n_decoded > 0 {
-                                                slot_prev_decoded.insert(slot_id, (n_decoded, now));
-                                            } else {
-                                                slot_prev_decoded.remove(&slot_id);
-                                            }
-                                        }
-
-                                        if tps == 0.0 && slot_tps_sum > 0.0 {
-                                            tps = (slot_tps_sum * 10.0).round() / 10.0;
+                                    if let Some((prev_dec, t0)) = slot_prev_decoded.get(&slot_id) {
+                                        let dt = now.duration_since(*t0).as_secs_f64();
+                                        if dt > 0.1 && n_decoded > *prev_dec {
+                                            slot_tps_sum += (n_decoded - *prev_dec) as f64 / dt;
                                         }
                                     }
+                                    if is_processing || n_decoded > 0 {
+                                        slot_prev_decoded.insert(slot_id, (n_decoded, now));
+                                    } else {
+                                        slot_prev_decoded.remove(&slot_id);
+                                    }
                                 }
-                            } else if resp.status().as_u16() == 401 {
-                                unauthorized = true;
+
+                                if tps == 0.0 && slot_tps_sum > 0.0 {
+                                    tps = (slot_tps_sum * 10.0).round() / 10.0;
+                                }
                             }
+                        } else if resp.status().as_u16() == 401 {
+                            unauthorized = true;
                         }
                     }
 
