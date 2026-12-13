@@ -1,14 +1,14 @@
 # Dark Factory Studio
 
-**Cockpit de supervision pour votre usine logicielle autonome.**
+**Cockpit de supervision pour une usine logicielle autonome.**
 
-Dark Factory Studio est une application de bureau (Windows, Linux, macOS) qui supervise des agents de codage IA travaillant en autonomie sur vos dépôts Git. Elle offre une vision temps réel de l'activité des agents, des performances du serveur d'inférence, et permet de piloter le pipeline de développement piloté par IA.
+Dark Factory Studio est une application de bureau (Windows, Linux, macOS) qui supervise des agents de codage IA travaillant en autonomie sur vos dépôts Git. Elle offre une vision temps réel de l'activité des agents, des performances du serveur d'inférence, et permet de piloter le pipeline de développement géré par IA.
 
 ## ✨ Fonctionnalités
 
 ### 📊 Tableau de bord temps réel
 
-- **Statut du serveur d'inférence** : connexion au serveur llama.cpp (MinisForum), modèle actif, TPS instantané et TPS moyen de la session
+- **Statut du serveur d'inférence** : connexion au serveur llama.cpp, modèle actif, TPS instantané et TPS moyen de la session
 - **Jauge de contexte** : visualisation de l'utilisation de la fenêtre de contexte du modèle (tokens utilisés / max)
 - **Pipeline d'agents** : suivi des phases Spec → Plan → Build → Review avec les agents en cours
 
