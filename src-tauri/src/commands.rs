@@ -268,7 +268,7 @@ console.log(JSON.stringify({
   agentName: String(agentName),
   title: String(sess.title || ''),
   verdict,
-  finalMessage: finalMessage.slice(-2500),
+  finalMessage: finalMessage.slice(0, 20000),
   modifiedFiles: Array.from(modifiedFiles),
   toolCalls
 }));
@@ -474,14 +474,8 @@ fn inspect_session_local(session_id: &str) -> Result<SessionInspectionPayload, S
         None
     };
 
-    let truncated_msg: String = final_message
-        .chars()
-        .rev()
-        .take(2500)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
+    // Troncature par la fin (et non par le début) pour préserver l'en-tête du rapport.
+    let truncated_msg: String = final_message.chars().take(20000).collect();
 
     Ok(SessionInspectionPayload {
         session_id: session_id.to_string(),

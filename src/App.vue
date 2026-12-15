@@ -166,14 +166,21 @@ function handlePromptKeydown(e: KeyboardEvent) {
   }
 }
 
+// Les horodatages OpenCode sont en millisecondes (epoch) ; on tolère aussi les secondes.
 function formatTime(ts: number) {
   if (!ts) return '';
-  return new Date(ts * 1000).toLocaleTimeString('fr-CA', {
+  const ms = ts < 1e12 ? ts * 1000 : ts;
+  return new Date(ms).toLocaleTimeString('fr-CA', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   });
 }
+
+// Tri décroissant : les actions les plus récentes en tête de liste.
+const sortedEvents = computed(() =>
+  [...store.events].sort((a, b) => b.timestamp - a.timestamp)
+);
 
 function lineClass(line: string) {
   if (line.startsWith('+++') || line.startsWith('---')) return 'text-zinc-400 font-semibold';
@@ -214,24 +221,23 @@ function lineClass(line: string) {
           <span class="text-zinc-400">MinisForum</span>
         </div>
 
-        <!-- Débit instantané GPU (masqué si le serveur est hors ligne) -->
-        <div v-if="store.telemetry.online" class="flex items-center gap-1.5">
+        <!-- Débit instantané GPU (toujours visible ; « — » si hors ligne ou sans génération) -->
+        <div class="flex items-center gap-1.5">
           <span class="text-zinc-500">Instantané</span>
           <span
-            v-if="store.telemetry.gpuTps > 0"
+            v-if="store.telemetry.online && store.telemetry.gpuTps > 0"
             class="font-mono text-emerald-300"
             title="Débit instantané de génération sur le GPU (llama.cpp), mesuré entre deux relevés de 2 s. Ne prend en compte que le décodage des tokens."
           >
             {{ store.telemetry.gpuTps.toFixed(1) }} tok/s
           </span>
-          <span v-else class="font-mono text-zinc-500" title="Serveur en ligne mais sans génération en cours : aucun débit instantané mesuré.">
+          <span v-else class="font-mono text-zinc-500" :title="store.telemetry.online ? 'Serveur en ligne mais sans génération en cours : aucun débit instantané mesuré.' : 'Serveur MinisForum hors ligne : aucun débit instantané mesuré.'">
             —
           </span>
         </div>
 
-        <!-- Débit moyen session (masqué si le serveur est hors ligne) -->
+        <!-- Débit moyen session (toujours visible) -->
         <div
-          v-if="store.telemetry.online"
           class="flex items-center gap-1.5"
           title="Débit moyen de la session agent : tokens de sortie divisés par la durée de la session (base SQLite). Inclut la réflexion, les appels d'outils et les pauses — toujours inférieur au débit instantané."
         >
@@ -361,7 +367,7 @@ function lineClass(line: string) {
           </div>
 
           <button
-            v-for="ev in store.events"
+            v-for="ev in sortedEvents"
             :key="ev.id"
             @click="store.inspectAgentSession(ev.sessionId)"
             class="w-full text-left p-2.5 rounded bg-zinc-900/70 hover:bg-zinc-800/80 border border-zinc-800/80 hover:border-cyan-500/40 flex items-center justify-between text-xs transition cursor-pointer group"
@@ -615,7 +621,9 @@ function lineClass(line: string) {
 
           <div v-if="store.inspectedSession.finalMessage" class="space-y-1.5">
             <h3 class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Rapport de synthèse</h3>
-            <div class="p-3 rounded bg-zinc-900/80 border border-zinc-800 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed">
+            <div
+              class="max-h-80 overflow-y-auto p-3 rounded bg-zinc-900/80 border border-zinc-800 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed select-text"
+            >
               {{ store.inspectedSession.finalMessage }}
             </div>
           </div>
