@@ -213,12 +213,19 @@ function lineClass(line: string) {
 
       <!-- Métriques Inférence (MinisForum) -->
       <div class="flex items-center gap-5 text-xs">
-        <div class="flex items-center gap-2">
+        <div
+          class="flex items-center gap-2"
+          :title="store.telemetry.online
+            ? `Moteur actif : ${store.telemetry.engine || 'MinisForum'}${store.telemetry.activeModel && store.telemetry.activeModel !== 'idle' ? ` (${store.telemetry.activeModel})` : ''}`
+            : `Moteur ${store.telemetry.engine || 'MinisForum'} hors ligne ou modèle non chargé.`"
+        >
           <span
             class="w-2 h-2 rounded-full"
             :class="store.telemetry.online ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-rose-500'"
           />
-          <span class="text-zinc-400">MinisForum</span>
+          <span class="text-zinc-400">
+            MinisForum<span v-if="store.telemetry.engine" class="text-zinc-500"> · {{ store.telemetry.engine }}</span>
+          </span>
         </div>
 
         <!-- Débit instantané GPU (toujours visible ; « — » si hors ligne ou sans génération) -->
@@ -227,7 +234,7 @@ function lineClass(line: string) {
           <span
             v-if="store.telemetry.online && store.telemetry.gpuTps > 0"
             class="font-mono text-emerald-300"
-            title="Débit instantané de génération sur le GPU (llama.cpp), mesuré entre deux relevés de 2 s. Ne prend en compte que le décodage des tokens."
+            :title="`Débit instantané de génération sur le GPU (${store.telemetry.engine || 'serveur d\'inférence'}), relevé toutes les 2 s. Ne prend en compte que le décodage des tokens.`"
           >
             {{ store.telemetry.gpuTps.toFixed(1) }} tok/s
           </span>

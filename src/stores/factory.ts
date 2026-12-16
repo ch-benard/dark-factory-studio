@@ -82,6 +82,7 @@ export const useFactoryStore = defineStore('factory', () => {
     contextUsed: 0,
     contextMax: 32768,
     activeModel: 'idle',
+    engine: null,
   });
 
   const events = ref<AgentEvent[]>([]);
@@ -194,11 +195,17 @@ export const useFactoryStore = defineStore('factory', () => {
       }
     });
 
-    await listen<{ online: boolean; tokensPerSecond: number; activeModel: string }>(
+    await listen<{
+      online: boolean;
+      tokensPerSecond: number;
+      activeModel: string;
+      engine?: string | null;
+    }>(
       'minisforum-telemetry',
       (event) => {
         telemetry.value.online = event.payload.online;
         telemetry.value.gpuTps = event.payload.tokensPerSecond;
+        telemetry.value.engine = event.payload.engine ?? null;
         if (event.payload.activeModel && event.payload.activeModel !== 'idle') {
           telemetry.value.activeModel = event.payload.activeModel;
         }
