@@ -1,7 +1,7 @@
 {
   "name": "dark-factory-studio",
   "private": true,
-  "version": "0.5.3",
+  "version": "0.5.4",
   "packageManager": "pnpm@12.29.0",
   "type": "module",
   "scripts": {
