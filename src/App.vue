@@ -26,9 +26,43 @@ import {
   Loader2,
 } from '@lucide/vue';
 import { useFactoryStore } from './stores/factory';
+import MarkdownToggle, { type ViewMode } from './components/MarkdownToggle.vue';
+import MarkdownView from './components/MarkdownView.vue';
 
 const store = useFactoryStore();
 const planSavedFeedback = ref(false);
+
+const PLAN_VIEW_STORAGE_KEY = 'dfs:plan-view-mode';
+const REPORT_VIEW_STORAGE_KEY = 'dfs:report-view-mode';
+
+function loadViewMode(key: string, fallback: ViewMode): ViewMode {
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored === 'raw' || stored === 'md') return stored;
+  } catch {
+    // localStorage indisponible
+  }
+  return fallback;
+}
+
+const planViewMode = ref<ViewMode>(loadViewMode(PLAN_VIEW_STORAGE_KEY, 'raw'));
+const reportViewMode = ref<ViewMode>(loadViewMode(REPORT_VIEW_STORAGE_KEY, 'raw'));
+
+watch(planViewMode, (mode) => {
+  try {
+    localStorage.setItem(PLAN_VIEW_STORAGE_KEY, mode);
+  } catch {
+    // Ignore les erreurs de stockage
+  }
+});
+
+watch(reportViewMode, (mode) => {
+  try {
+    localStorage.setItem(REPORT_VIEW_STORAGE_KEY, mode);
+  } catch {
+    // Ignore les erreurs de stockage
+  }
+});
 
 // --- Version & mise à jour automatique ---
 const appVersion = ref('');
@@ -491,21 +525,31 @@ function lineClass(line: string) {
 
         <!-- Onglet PLAN.md -->
         <div v-else-if="rightTab === 'plan'" class="flex-1 flex flex-col p-3 overflow-hidden">
-          <div class="flex items-center justify-between mb-2 shrink-0">
+          <div class="flex items-center justify-between gap-2 mb-2 shrink-0">
             <span class="text-xs font-semibold uppercase tracking-wider text-zinc-400">Contrat PLAN.md</span>
-            <button
-              @click="handleSavePlan"
-              :disabled="!store.projectPath"
-              class="flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 transition cursor-pointer"
-            >
-              <Save class="w-3 h-3 text-cyan-400" />
-              <span>{{ planSavedFeedback ? 'Enregistré' : 'Sauver' }}</span>
-            </button>
+            <div class="flex items-center gap-2">
+              <MarkdownToggle v-model="planViewMode" />
+              <button
+                @click="handleSavePlan"
+                :disabled="!store.projectPath"
+                class="flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-300 transition cursor-pointer"
+              >
+                <Save class="w-3 h-3 text-cyan-400" />
+                <span>{{ planSavedFeedback ? 'Enregistré' : 'Sauver' }}</span>
+              </button>
+            </div>
           </div>
           <textarea
+            v-if="planViewMode === 'raw'"
             v-model="store.planContent"
             placeholder="En attente de génération du contrat..."
             class="flex-1 w-full bg-zinc-950 border border-zinc-800 rounded p-2.5 text-xs font-mono text-zinc-300 resize-none focus:outline-none focus:border-cyan-500/50 select-text"
+          />
+          <MarkdownView
+            v-else
+            :content="store.planContent"
+            placeholder="En attente de génération du contrat..."
+            class="flex-1 w-full bg-zinc-950 border border-zinc-800 rounded p-3 overflow-y-auto select-text"
           />
         </div>
 
@@ -620,12 +664,21 @@ function lineClass(line: string) {
           </div>
 
           <div v-if="store.inspectedSession.finalMessage" class="space-y-1.5">
-            <h3 class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Rapport de synthèse</h3>
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Rapport de synthèse</h3>
+              <MarkdownToggle v-model="reportViewMode" />
+            </div>
             <div
+              v-if="reportViewMode === 'raw'"
               class="max-h-80 overflow-y-auto p-3 rounded bg-zinc-900/80 border border-zinc-800 text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed select-text"
             >
               {{ store.inspectedSession.finalMessage }}
             </div>
+            <MarkdownView
+              v-else
+              :content="store.inspectedSession.finalMessage"
+              class="max-h-80 overflow-y-auto p-3 rounded bg-zinc-900/80 border border-zinc-800 select-text"
+            />
           </div>
         </div>
       </div>
