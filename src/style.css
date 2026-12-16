@@ -1,1 +1,171 @@
 @import "tailwindcss";
+
+.markdown-body {
+  color: #e4e4e7;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  color: #f4f4f5;
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 1em;
+  margin-bottom: 0.45em;
+}
+
+.markdown-body h1 {
+  font-size: 1rem;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid #27272a;
+}
+
+.markdown-body h2 {
+  font-size: 0.875rem;
+  color: #67e8f9;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid #27272a;
+}
+
+.markdown-body h3 {
+  font-size: 0.8125rem;
+  color: #a5f3fc;
+}
+
+.markdown-body h4 {
+  font-size: 0.75rem;
+  color: #d4d4d8;
+}
+
+.markdown-body p {
+  margin: 0.5em 0;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0.5em 0;
+  padding-left: 1.35em;
+}
+
+.markdown-body ul {
+  list-style-type: disc;
+}
+
+.markdown-body ol {
+  list-style-type: decimal;
+}
+
+.markdown-body li {
+  margin: 0.2em 0;
+}
+
+.markdown-body li > ul,
+.markdown-body li > ol {
+  margin: 0.2em 0;
+}
+
+.markdown-body li:has(> input[type="checkbox"]) {
+  list-style-type: none;
+  margin-left: -1.1em;
+}
+
+.markdown-body input[type="checkbox"] {
+  accent-color: #22d3ee;
+  margin-right: 0.4em;
+  vertical-align: middle;
+}
+
+.markdown-body strong {
+  color: #f4f4f5;
+  font-weight: 600;
+}
+
+.markdown-body em {
+  color: #d4d4d8;
+}
+
+.markdown-body a {
+  color: #22d3ee;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown-body a:hover {
+  color: #67e8f9;
+}
+
+.markdown-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.6875rem;
+  background-color: #27272a;
+  color: #a5f3fc;
+  padding: 0.1em 0.35em;
+  border-radius: 0.25rem;
+}
+
+.markdown-body pre {
+  margin: 0.65em 0;
+  padding: 0.625rem 0.75rem;
+  background-color: #09090b;
+  border: 1px solid #27272a;
+  border-radius: 0.375rem;
+  overflow-x: auto;
+}
+
+.markdown-body pre code {
+  background-color: transparent;
+  color: #d4d4d8;
+  padding: 0;
+  border-radius: 0;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+
+.markdown-body blockquote {
+  margin: 0.6em 0;
+  padding: 0.15em 0 0.15em 0.75em;
+  border-left: 2px solid rgba(34, 211, 238, 0.5);
+  color: #a1a1aa;
+}
+
+.markdown-body hr {
+  border: 0;
+  border-top: 1px solid #27272a;
+  margin: 0.9em 0;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65em 0;
+  font-size: 0.6875rem;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid #27272a;
+  padding: 0.35em 0.55em;
+  text-align: left;
+}
+
+.markdown-body th {
+  background-color: #18181b;
+  color: #f4f4f5;
+  font-weight: 600;
+}
+
+.markdown-body tr:nth-child(even) td {
+  background-color: rgba(24, 24, 27, 0.45);
+}
