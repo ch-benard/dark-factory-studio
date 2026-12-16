@@ -52,6 +52,508 @@ pub struct MinisForumTelemetry {
     pub online: bool,
     pub tokens_per_second: f64,
     pub active_model: String,
+    pub engine: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InferenceTarget {
+    base_url: String,
+    api_key: Option<String>,
+    engine_hint: Option<String>,
+    expected_model: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HealthInfo {
+    online: bool,
+    model: Option<String>,
+    engine: Option<String>,
+}
+
+fn strip_jsonc_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        if c == '"' {
+            in_string = true;
+            out.push(c);
+            continue;
+        }
+
+        if c == '/' {
+            if let Some(&'/') = chars.peek() {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+                continue;
+            }
+            if let Some(&'*') = chars.peek() {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '*' && matches!(chars.peek(), Some(&'/')) {
+                        chars.next();
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+
+        out.push(c);
+    }
+
+    // Supprime les virgules traînantes avant '}' ou ']' hors chaînes.
+    let mut cleaned = String::with_capacity(out.len());
+    let mut iter = out.chars().peekable();
+    in_string = false;
+    escaped = false;
+
+    while let Some(c) = iter.next() {
+        if in_string {
+            cleaned.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            cleaned.push(c);
+            continue;
+        }
+        if c == ',' {
+            let look = iter.clone();
+            let mut trailing = false;
+            for nc in look {
+                if nc.is_whitespace() {
+                    continue;
+                }
+                if nc == '}' || nc == ']' {
+                    trailing = true;
+                }
+                break;
+            }
+            if trailing {
+                continue;
+            }
+        }
+        cleaned.push(c);
+    }
+
+    cleaned
+}
+
+fn normalize_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let without_v1 = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+    without_v1.trim_end_matches('/').to_string()
+}
+
+fn infer_engine_name(id: &str, display_name: Option<&str>) -> Option<String> {
+    let combined = format!("{} {}", id, display_name.unwrap_or("")).to_lowercase();
+    if combined.contains("strata") {
+        Some("Strata".to_string())
+    } else if combined.contains("llama") {
+        Some("Llama.cpp".to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_api_key_local(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(path_str) = trimmed
+        .strip_prefix("{file:")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        let p = path_str.trim();
+        let resolved = if let Some(rest) = p.strip_prefix("~/") {
+            dirs::home_dir().map(|h| h.join(rest))
+        } else {
+            Some(PathBuf::from(p))
+        };
+        if let Some(file_path) = resolved
+            && let Ok(content) = fs::read_to_string(file_path)
+        {
+            let key = content.trim().to_string();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+        return None;
+    }
+    if let Some(var_name) = trimmed
+        .strip_prefix("{env:")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        if let Ok(val) = std::env::var(var_name.trim())
+            && !val.trim().is_empty()
+        {
+            return Some(val.trim().to_string());
+        }
+        return None;
+    }
+    if !trimmed.starts_with('{') {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn resolve_api_key_wsl(distro: &str, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    use std::os::windows::process::CommandExt;
+
+    if let Some(path_str) = trimmed
+        .strip_prefix("{file:")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args([
+            "-d",
+            distro,
+            "bash",
+            "-c",
+            r#"p="${DF_KEY_PATH/#\~/$HOME}"; if [ -f "$p" ]; then cat "$p"; fi"#,
+        ]);
+        cmd.env("DF_KEY_PATH", path_str.trim());
+        cmd.env("WSLENV", "DF_KEY_PATH/u");
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x08000000);
+        if let Ok(out) = cmd.output() {
+            let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+        return None;
+    }
+    if let Some(var_name) = trimmed
+        .strip_prefix("{env:")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        let mut cmd = Command::new("wsl.exe");
+        cmd.args([
+            "-d",
+            distro,
+            "bash",
+            "-c",
+            r#"printenv "$DF_KEY_VAR" 2>/dev/null"#,
+        ]);
+        cmd.env("DF_KEY_VAR", var_name.trim());
+        cmd.env("WSLENV", "DF_KEY_VAR/u");
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x08000000);
+        if let Ok(out) = cmd.output() {
+            let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !key.is_empty() {
+                return Some(key);
+            }
+        }
+        return None;
+    }
+    if !trimmed.starts_with('{') {
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn parse_opencode_config_targets<F>(
+    raw_jsonc: &str,
+    mut resolve_key: F,
+    fallback_key: Option<String>,
+) -> Vec<InferenceTarget>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let cleaned = strip_jsonc_comments(raw_jsonc);
+    let Ok(root) = serde_json::from_str::<Value>(&cleaned) else {
+        return Vec::new();
+    };
+    let Some(providers) = root.get("provider").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+
+    let build_target = |pid: &str,
+                        pobj: &Value,
+                        expected_model: Option<String>,
+                        resolve_key: &mut F|
+     -> Option<InferenceTarget> {
+        let base_raw = pobj
+            .pointer("/options/baseURL")
+            .or_else(|| pobj.pointer("/options/baseUrl"))
+            .and_then(|v| v.as_str())?;
+        let base_url = normalize_base_url(base_raw);
+        if base_url.is_empty() {
+            return None;
+        }
+        let api_key = pobj
+            .pointer("/options/apiKey")
+            .and_then(|v| v.as_str())
+            .and_then(&mut *resolve_key)
+            .or_else(|| fallback_key.clone());
+        let display_name = pobj.get("name").and_then(|v| v.as_str());
+        Some(InferenceTarget {
+            base_url,
+            api_key,
+            engine_hint: infer_engine_name(pid, display_name),
+            expected_model,
+        })
+    };
+
+    // Si un modèle actif est configuré (`provider/model`), on cible uniquement son moteur :
+    // l'état « MinisForum » reflète ainsi le moteur qui fait réellement tourner le modèle chargé.
+    if let Some(model_spec) = root.get("model").and_then(|v| v.as_str())
+        && let Some((provider_id, model_id)) = model_spec.split_once('/')
+        && let Some(pobj) = providers.get(provider_id)
+        && let Some(target) = build_target(
+            provider_id,
+            pobj,
+            Some(model_id.to_string()),
+            &mut resolve_key,
+        )
+    {
+        return vec![target];
+    }
+
+    // Sinon, repli sur l'ensemble des providers locaux déclarés.
+    let mut targets = Vec::new();
+    for (pid, pobj) in providers {
+        if let Some(target) = build_target(pid, pobj, None, &mut resolve_key) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+fn read_opencode_config_wsl(distro: &str, linux_dir: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    use std::os::windows::process::CommandExt;
+
+    let sh_script = r#"
+for f in "$DF_PROJ_DIR/opencode.jsonc" "$DF_PROJ_DIR/opencode.json" "$HOME/.config/opencode/opencode.jsonc" "$HOME/.config/opencode/opencode.json"; do
+  if [ -n "$f" ] && [ -f "$f" ]; then
+    cat "$f"
+    exit 0
+  fi
+done
+"#;
+
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(["-d", distro, "bash", "-c", sh_script]);
+    cmd.env("DF_PROJ_DIR", linux_dir);
+    cmd.env("WSLENV", "DF_PROJ_DIR/u");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn load_inference_targets(project_path: Option<&PathBuf>) -> Vec<InferenceTarget> {
+    let fallback_key = load_llama_api_key(project_path);
+
+    // 1. Chemin WSL (ou aucun projet sélectionné -> Ubuntu-24.04 par défaut, comme le watcher SQLite)
+    let wsl_info = project_path.and_then(|p| parse_wsl_path(p));
+    let is_local_non_wsl = project_path.is_some() && wsl_info.is_none();
+
+    if is_local_non_wsl {
+        let mut local_candidates = Vec::new();
+        if let Some(proj) = project_path {
+            local_candidates.push(proj.join("opencode.jsonc"));
+            local_candidates.push(proj.join("opencode.json"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            local_candidates.push(home.join(".config").join("opencode").join("opencode.jsonc"));
+            local_candidates.push(home.join(".config").join("opencode").join("opencode.json"));
+        }
+        for path in local_candidates {
+            if let Ok(content) = fs::read_to_string(&path) {
+                let targets = parse_opencode_config_targets(
+                    &content,
+                    resolve_api_key_local,
+                    fallback_key.clone(),
+                );
+                if !targets.is_empty() {
+                    return targets;
+                }
+            }
+        }
+    }
+
+    let distro = wsl_info
+        .as_ref()
+        .map(|w| w.distro.clone())
+        .unwrap_or_else(|| "Ubuntu-24.04".to_string());
+    let linux_dir = wsl_info
+        .as_ref()
+        .map(|w| w.linux_path.clone())
+        .unwrap_or_default();
+
+    if let Some(content) = read_opencode_config_wsl(&distro, &linux_dir) {
+        let targets = parse_opencode_config_targets(
+            &content,
+            |raw| resolve_api_key_wsl(&distro, raw),
+            fallback_key.clone(),
+        );
+        if !targets.is_empty() {
+            return targets;
+        }
+    }
+
+    // Repli si aucun opencode.jsonc/opencode.json n'est trouvé : Strata (:8081) puis Llama.cpp (:8080)
+    vec![
+        InferenceTarget {
+            base_url: "http://192.168.1.133:8081".to_string(),
+            api_key: fallback_key.clone(),
+            engine_hint: Some("Strata".to_string()),
+            expected_model: None,
+        },
+        InferenceTarget {
+            base_url: "http://192.168.1.133:8080".to_string(),
+            api_key: fallback_key,
+            engine_hint: Some("Llama.cpp".to_string()),
+            expected_model: None,
+        },
+    ]
+}
+
+fn parse_health_response(status_ok: bool, body: &str, engine_hint: Option<&str>) -> HealthInfo {
+    if !status_ok {
+        return HealthInfo::default();
+    }
+
+    let mut info = HealthInfo {
+        online: true,
+        model: None,
+        engine: engine_hint.map(|s| s.to_string()),
+    };
+
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(loaded) = val.get("loaded").and_then(|v| v.as_bool())
+            && !loaded
+        {
+            info.online = false;
+        }
+        if let Some(st) = val.get("status").and_then(|v| v.as_str()) {
+            let st_low = st.to_lowercase();
+            if st_low != "ok" && st_low != "healthy" {
+                info.online = false;
+            }
+        }
+        if let Some(svc) = val.get("service").and_then(|v| v.as_str()) {
+            if svc.eq_ignore_ascii_case("strata") {
+                info.engine = Some("Strata".to_string());
+            } else if !svc.is_empty() && info.engine.is_none() {
+                info.engine = Some(svc.to_string());
+            }
+        }
+        if let Some(m) = val.get("model").and_then(|v| v.as_str())
+            && !m.trim().is_empty()
+        {
+            info.model = Some(m.trim().to_string());
+        }
+    }
+
+    info
+}
+
+fn parse_strata_metrics(
+    json: &Value,
+    prev_generated: &mut Option<(u64, Instant)>,
+    now: Instant,
+) -> (f64, Option<String>, Option<String>) {
+    let model = json
+        .pointer("/engine/model")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let engine = json
+        .pointer("/engine/engine")
+        .or_else(|| json.pointer("/engine/version"))
+        .and_then(|v| v.as_str())
+        .map(|s| {
+            if s.to_lowercase().contains("strata") {
+                "Strata".to_string()
+            } else {
+                s.to_string()
+            }
+        });
+
+    let mut tps = 0.0;
+    if let Some(live) = json.get("live").and_then(|v| v.as_object()) {
+        let state = live
+            .get("state")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let generated = live.get("generated").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        if let Some(live_tps) = live.get("tok_s").and_then(|v| v.as_f64())
+            && live_tps > 0.0
+        {
+            tps = (live_tps * 10.0).round() / 10.0;
+        } else if generated > 0 && state != "idle" && state != "reading" {
+            if let Some((prev_gen, t0)) = *prev_generated {
+                let dt = now.duration_since(t0).as_secs_f64();
+                if dt > 0.1 && generated > prev_gen {
+                    let delta = (generated - prev_gen) as f64;
+                    tps = ((delta / dt) * 10.0).round() / 10.0;
+                }
+            }
+            if tps == 0.0
+                && let Some(mean_tps) = live.get("tok_s_mean").and_then(|v| v.as_f64())
+                && mean_tps > 0.0
+            {
+                tps = (mean_tps * 10.0).round() / 10.0;
+            }
+        }
+
+        if generated > 0 {
+            *prev_generated = Some((generated, now));
+        } else {
+            *prev_generated = None;
+        }
+    } else {
+        *prev_generated = None;
+    }
+
+    (tps, model, engine)
 }
 
 fn extract_key_from_env_str(content: &str) -> Option<String> {
@@ -710,8 +1212,10 @@ pub fn start_telemetry_watcher(app: AppHandle) {
         let mut prev_tokens_total: Option<f64> = None;
         let mut prev_tick: Option<Instant> = None;
         let mut slot_prev_decoded: HashMap<u64, (u64, Instant)> = HashMap::new();
-        let mut cached_key: Option<String> = None;
-        let mut last_key_lookup: Option<Instant> = None;
+        let mut strata_prev_generated: Option<(u64, Instant)> = None;
+        let mut last_base_url: Option<String> = None;
+        let mut cached_targets: Vec<InferenceTarget> = Vec::new();
+        let mut last_config_lookup: Option<Instant> = None;
 
         loop {
             let active_proj = {
@@ -720,36 +1224,97 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                 guard.clone()
             };
 
-            let should_reload_key = cached_key.is_none()
-                || last_key_lookup
+            let should_reload_config = cached_targets.is_empty()
+                || last_config_lookup
                     .map(|t| t.elapsed() > Duration::from_secs(15))
                     .unwrap_or(true);
 
-            if should_reload_key {
-                cached_key = load_llama_api_key(active_proj.as_ref());
-                last_key_lookup = Some(Instant::now());
+            if should_reload_config {
+                cached_targets = load_inference_targets(active_proj.as_ref());
+                last_config_lookup = Some(Instant::now());
             }
 
             let mut online = false;
             let mut tps = 0.0;
             let mut model = "idle".to_string();
+            let mut engine: Option<String> = None;
+            let mut active_target: Option<InferenceTarget> = None;
 
-            if let Ok(resp) = client.get("http://192.168.1.133:8080/health").send().await {
-                online = resp.status().is_success();
+            for target in &cached_targets {
+                let health_url = format!("{}/health", target.base_url);
+                let mut resp_opt = client.get(&health_url).send().await.ok();
+
+                if let Some(ref resp) = resp_opt
+                    && resp.status().as_u16() == 401
+                    && let Some(ref key) = target.api_key
+                {
+                    resp_opt = client.get(&health_url).bearer_auth(key).send().await.ok();
+                }
+
+                if let Some(resp) = resp_opt {
+                    let ok = resp.status().is_success();
+                    let body = resp.text().await.unwrap_or_default();
+                    let info = parse_health_response(ok, &body, target.engine_hint.as_deref());
+                    if info.online {
+                        online = true;
+                        engine = info.engine.or_else(|| target.engine_hint.clone());
+                        if let Some(m) = info.model.or_else(|| target.expected_model.clone()) {
+                            model = m;
+                        }
+                        active_target = Some(target.clone());
+                        break;
+                    }
+                }
             }
 
-            if online {
-                if let Some(key) = cached_key.clone() {
-                    let mut unauthorized = false;
+            if !online && let Some(first) = cached_targets.first() {
+                engine = first.engine_hint.clone();
+            }
 
-                    if let Ok(resp) = client
-                        .get("http://192.168.1.133:8080/metrics")
-                        .bearer_auth(&key)
-                        .send()
-                        .await
-                    {
-                        if resp.status().is_success() {
-                            if let Ok(text) = resp.text().await {
+            if let Some(target) = active_target {
+                if last_base_url.as_deref() != Some(target.base_url.as_str()) {
+                    prev_tokens_total = None;
+                    prev_tick = None;
+                    slot_prev_decoded.clear();
+                    strata_prev_generated = None;
+                    last_base_url = Some(target.base_url.clone());
+                }
+
+                let mut unauthorized = false;
+                let mut is_strata_metrics = false;
+
+                let metrics_url = format!("{}/metrics", target.base_url);
+                let mut metrics_req = client.get(&metrics_url);
+                if let Some(ref key) = target.api_key {
+                    metrics_req = metrics_req.bearer_auth(key);
+                }
+
+                if let Ok(resp) = metrics_req.send().await {
+                    if resp.status().is_success() {
+                        if let Ok(text) = resp.text().await {
+                            let trimmed = text.trim_start();
+                            if trimmed.starts_with('{')
+                                && let Ok(json) = serde_json::from_str::<Value>(trimmed)
+                                && (json.get("live").is_some() || json.get("engine").is_some())
+                            {
+                                is_strata_metrics = true;
+                                let (strata_tps, strata_model, strata_engine) =
+                                    parse_strata_metrics(
+                                        &json,
+                                        &mut strata_prev_generated,
+                                        Instant::now(),
+                                    );
+                                tps = strata_tps;
+                                if let Some(m) = strata_model {
+                                    model = m;
+                                }
+                                if let Some(eng) = strata_engine {
+                                    engine = Some(eng);
+                                }
+                            } else {
+                                if engine.is_none() {
+                                    engine = Some("Llama.cpp".to_string());
+                                }
                                 let current_total =
                                     parse_prom_metric(&text, "llamacpp:tokens_predicted_total")
                                         .or_else(|| {
@@ -772,18 +1337,20 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                                     prev_tick = Some(now);
                                 }
                             }
-                        } else if resp.status().as_u16() == 401 {
-                            unauthorized = true;
                         }
+                    } else if resp.status().as_u16() == 401 {
+                        unauthorized = true;
+                    }
+                }
+
+                if !unauthorized && !is_strata_metrics {
+                    let slots_url = format!("{}/slots", target.base_url);
+                    let mut slots_req = client.get(&slots_url);
+                    if let Some(ref key) = target.api_key {
+                        slots_req = slots_req.bearer_auth(key);
                     }
 
-                    if !unauthorized
-                        && let Ok(resp) = client
-                            .get("http://192.168.1.133:8080/slots")
-                            .bearer_auth(&key)
-                            .send()
-                            .await
-                    {
+                    if let Ok(resp) = slots_req.send().await {
                         if resp.status().is_success() {
                             if let Ok(slots) = resp.json::<Value>().await
                                 && let Some(arr) = slots.as_array()
@@ -835,15 +1402,17 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                             unauthorized = true;
                         }
                     }
+                }
 
-                    if unauthorized {
-                        cached_key = None;
-                    }
+                if unauthorized {
+                    cached_targets.clear();
                 }
             } else {
                 prev_tokens_total = None;
                 prev_tick = None;
                 slot_prev_decoded.clear();
+                strata_prev_generated = None;
+                last_base_url = None;
             }
 
             let _ = app.emit(
@@ -852,10 +1421,161 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                     online,
                     tokens_per_second: tps,
                     active_model: model,
+                    engine,
                 },
             );
 
             sleep(Duration::from_secs(2)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_jsonc_comments_without_breaking_urls() {
+        let raw = r#"{
+            // commentaire ligne
+            "provider": {
+                "minisforum-strata": {
+                    "options": {
+                        "baseURL": "http://192.168.1.133:8081/v1", /* commentaire bloc */
+                    },
+                },
+            },
+        }"#;
+        let cleaned = strip_jsonc_comments(raw);
+        let parsed: Value = serde_json::from_str(&cleaned).expect("JSON valide attendu");
+        assert_eq!(
+            parsed.pointer("/provider/minisforum-strata/options/baseURL"),
+            Some(&Value::String("http://192.168.1.133:8081/v1".into()))
+        );
+    }
+
+    #[test]
+    fn selects_active_model_provider_from_opencode_jsonc() {
+        let cfg = r#"{
+            "provider": {
+                "minisforum-strata": {
+                    "name": "MinisForum B550 - Strata",
+                    "options": {
+                        "baseURL": "http://192.168.1.133:8081/v1",
+                        "apiKey": "{file:~/.config/opencode/strata.key}"
+                    }
+                },
+                "minisforum-llama": {
+                    "name": "MinisForum B550 - Llama.cpp",
+                    "options": {
+                        "baseURL": "http://192.168.1.133:8080/v1",
+                        "apiKey": "literal-key"
+                    }
+                }
+            },
+            "model": "minisforum-strata/qwen4-35b-a3b-balanced"
+        }"#;
+
+        let targets = parse_opencode_config_targets(
+            cfg,
+            |raw| {
+                if raw == "{file:~/.config/opencode/strata.key}" {
+                    Some("resolved-secret".into())
+                } else {
+                    Some(raw.into())
+                }
+            },
+            None,
+        );
+
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].base_url, "http://192.168.1.133:8081");
+        assert_eq!(targets[0].api_key.as_deref(), Some("resolved-secret"));
+        assert_eq!(targets[0].engine_hint.as_deref(), Some("Strata"));
+        assert_eq!(
+            targets[0].expected_model.as_deref(),
+            Some("qwen4-35b-a3b-balanced")
+        );
+    }
+
+    #[test]
+    fn parses_strata_and_llama_health_responses() {
+        let strata_ok = parse_health_response(
+            true,
+            r#"{"status":"ok","loaded":true,"model":"qwen4-35b-a3b-balanced","service":"strata"}"#,
+            None,
+        );
+        assert!(strata_ok.online);
+        assert_eq!(strata_ok.engine.as_deref(), Some("Strata"));
+        assert_eq!(strata_ok.model.as_deref(), Some("qwen4-35b-a3b-balanced"));
+
+        let strata_unloaded = parse_health_response(
+            true,
+            r#"{"status":"ok","loaded":false,"service":"strata"}"#,
+            None,
+        );
+        assert!(!strata_unloaded.online);
+
+        let llama_ok = parse_health_response(true, r#"{"status":"ok"}"#, Some("Llama.cpp"));
+        assert!(llama_ok.online);
+        assert_eq!(llama_ok.engine.as_deref(), Some("Llama.cpp"));
+
+        let llama_loading =
+            parse_health_response(false, r#"{"status":"loading model"}"#, Some("Llama.cpp"));
+        assert!(!llama_loading.online);
+    }
+
+    #[test]
+    fn parses_strata_live_metrics_and_delta_fallback() {
+        let now = Instant::now();
+        let mut prev = None;
+
+        // 1. Pendant le prefill (state = reading), tok_s = null -> 0.0
+        let reading: Value = serde_json::from_str(
+            r#"{
+                "engine": {"model": "Qwen4-35B-A3B-Balanced.strata", "engine": "strata-q4-lite-serve-0"},
+                "live": {"state": "reading", "generated": 0, "tok_s": null, "tok_s_mean": null}
+            }"#,
+        )
+        .unwrap();
+        let (tps, model, eng) = parse_strata_metrics(&reading, &mut prev, now);
+        assert_eq!(tps, 0.0);
+        assert_eq!(model.as_deref(), Some("Qwen4-35B-A3B-Balanced.strata"));
+        assert_eq!(eng.as_deref(), Some("Strata"));
+        assert!(prev.is_none());
+
+        // 2. Pendant le décodage avec live.tok_s fourni
+        let decoding: Value = serde_json::from_str(
+            r#"{
+                "engine": {"model": "Qwen4-35B-A3B-Balanced.strata", "engine": "strata-q4-lite-serve-0"},
+                "live": {"state": "generating", "generated": 100, "tok_s": 21.44, "tok_s_mean": 19.8}
+            }"#,
+        )
+        .unwrap();
+        let (tps2, _, _) = parse_strata_metrics(&decoding, &mut prev, now);
+        assert_eq!(tps2, 21.4);
+        assert!(prev.is_some());
+
+        // 3. Repli par delta sur live.generated si tok_s est null pendant le décodage
+        let decoding_delta: Value = serde_json::from_str(
+            r#"{
+                "engine": {"model": "Qwen4-35B-A3B-Balanced.strata"},
+                "live": {"state": "answering", "generated": 140, "tok_s": null, "tok_s_mean": 18.0}
+            }"#,
+        )
+        .unwrap();
+        let (tps3, _, _) =
+            parse_strata_metrics(&decoding_delta, &mut prev, now + Duration::from_secs(2));
+        assert_eq!(tps3, 20.0);
+    }
+
+    #[test]
+    fn parses_llama_prometheus_metrics() {
+        let text =
+            "# HELP llamacpp:tokens_predicted_total Total\nllamacpp:tokens_predicted_total 4215\n";
+        assert_eq!(
+            parse_prom_metric(text, "llamacpp:tokens_predicted_total"),
+            Some(4215.0)
+        );
+    }
 }
