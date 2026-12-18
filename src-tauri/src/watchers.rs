@@ -225,61 +225,63 @@ fn resolve_api_key_local(raw: &str) -> Option<String> {
     None
 }
 
+fn run_wsl_bash(distro: &str, script: &str, env_pair: Option<(&str, &str)>) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    use std::os::windows::process::CommandExt;
+
+    let mut cmd = Command::new("wsl.exe");
+    cmd.args(["-d", distro, "bash", "-s"]);
+    if let Some((k, v)) = env_pair {
+        cmd.env(k, v);
+        cmd.env("WSLENV", format!("{}/u", k));
+    }
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let lf_script = script.replace('\r', "");
+        stdin.write_all(lf_script.as_bytes()).ok()?;
+    }
+    let out = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
 fn resolve_api_key_wsl(distro: &str, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    #[cfg(target_os = "windows")]
-    use std::os::windows::process::CommandExt;
 
     if let Some(path_str) = trimmed
         .strip_prefix("{file:")
         .and_then(|s| s.strip_suffix('}'))
     {
-        let mut cmd = Command::new("wsl.exe");
-        cmd.args([
-            "-d",
-            distro,
-            "bash",
-            "-c",
-            r#"p="${DF_KEY_PATH/#\~/$HOME}"; if [ -f "$p" ]; then cat "$p"; fi"#,
-        ]);
-        cmd.env("DF_KEY_PATH", path_str.trim());
-        cmd.env("WSLENV", "DF_KEY_PATH/u");
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
-        if let Ok(out) = cmd.output() {
-            let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !key.is_empty() {
-                return Some(key);
-            }
-        }
-        return None;
+        let script = r#"p="${DF_KEY_PATH/#\~/$HOME}"
+if [ -f "$p" ]; then
+  cat "$p"
+fi
+"#;
+        return run_wsl_bash(distro, script, Some(("DF_KEY_PATH", path_str.trim())))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
     if let Some(var_name) = trimmed
         .strip_prefix("{env:")
         .and_then(|s| s.strip_suffix('}'))
     {
-        let mut cmd = Command::new("wsl.exe");
-        cmd.args([
-            "-d",
-            distro,
-            "bash",
-            "-c",
-            r#"printenv "$DF_KEY_VAR" 2>/dev/null"#,
-        ]);
-        cmd.env("DF_KEY_VAR", var_name.trim());
-        cmd.env("WSLENV", "DF_KEY_VAR/u");
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x08000000);
-        if let Ok(out) = cmd.output() {
-            let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !key.is_empty() {
-                return Some(key);
-            }
-        }
-        return None;
+        let script = "printenv \"$DF_KEY_VAR\" 2>/dev/null\n";
+        return run_wsl_bash(distro, script, Some(("DF_KEY_VAR", var_name.trim())))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
     if !trimmed.starts_with('{') {
         return Some(trimmed.to_string());
@@ -356,9 +358,6 @@ where
 }
 
 fn read_opencode_config_wsl(distro: &str, linux_dir: &str) -> Option<String> {
-    #[cfg(target_os = "windows")]
-    use std::os::windows::process::CommandExt;
-
     let sh_script = r#"
 for f in "$DF_PROJ_DIR/opencode.jsonc" "$DF_PROJ_DIR/opencode.json" "$HOME/.config/opencode/opencode.jsonc" "$HOME/.config/opencode/opencode.json"; do
   if [ -n "$f" ] && [ -f "$f" ]; then
@@ -367,21 +366,7 @@ for f in "$DF_PROJ_DIR/opencode.jsonc" "$DF_PROJ_DIR/opencode.json" "$HOME/.conf
   fi
 done
 "#;
-
-    let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-d", distro, "bash", "-c", sh_script]);
-    cmd.env("DF_PROJ_DIR", linux_dir);
-    cmd.env("WSLENV", "DF_PROJ_DIR/u");
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
-
-    let out = cmd.output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    if text.trim().is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    run_wsl_bash(distro, sh_script, Some(("DF_PROJ_DIR", linux_dir)))
 }
 
 fn load_inference_targets(project_path: Option<&PathBuf>) -> Vec<InferenceTarget> {
@@ -528,7 +513,13 @@ fn parse_strata_metrics(
             && live_tps > 0.0
         {
             tps = (live_tps * 10.0).round() / 10.0;
-        } else if generated > 0 && state != "idle" && state != "reading" {
+        } else if state == "reading" {
+            if let Some(prefill_tps) = live.get("prefill_tok_s_mean").and_then(|v| v.as_f64())
+                && prefill_tps > 0.0
+            {
+                tps = (prefill_tps * 10.0).round() / 10.0;
+            }
+        } else if generated > 0 && state != "idle" {
             if let Some((prev_gen, t0)) = *prev_generated {
                 let dt = now.duration_since(t0).as_secs_f64();
                 if dt > 0.1 && generated > prev_gen {
@@ -618,9 +609,6 @@ fn load_llama_api_key(project_path: Option<&PathBuf>) -> Option<String> {
         .map(|w| w.linux_path)
         .unwrap_or_default();
 
-    #[cfg(target_os = "windows")]
-    use std::os::windows::process::CommandExt;
-
     let sh_script = r#"
 for f in "$DF_PROJ_DIR/.env" "$DF_PROJ_DIR/.env.local" "$HOME/.env" "$HOME/.bashrc" "$HOME/.profile"; do
   if [ -f "$f" ]; then
@@ -636,15 +624,8 @@ if [ -f "$HOME/.config/opencode/opencode.json" ]; then
 fi
 "#;
 
-    let mut cmd = Command::new("wsl.exe");
-    cmd.args(["-d", &distro, "bash", "-c", sh_script]);
-    cmd.env("DF_PROJ_DIR", &linux_dir);
-    cmd.env("WSLENV", "DF_PROJ_DIR/u");
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
-
-    if let Ok(out) = cmd.output() {
-        let key = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if let Some(out) = run_wsl_bash(&distro, sh_script, Some(("DF_PROJ_DIR", &linux_dir))) {
+        let key = out.trim().to_string();
         if !key.is_empty() && !key.starts_with('{') {
             return Some(key);
         }
@@ -1530,16 +1511,16 @@ mod tests {
         let now = Instant::now();
         let mut prev = None;
 
-        // 1. Pendant le prefill (state = reading), tok_s = null -> 0.0
+        // 1. Pendant le prefill (state = reading), utilise prefill_tok_s_mean si disponible
         let reading: Value = serde_json::from_str(
             r#"{
                 "engine": {"model": "Qwen4-35B-A3B-Balanced.strata", "engine": "strata-q4-lite-serve-0"},
-                "live": {"state": "reading", "generated": 0, "tok_s": null, "tok_s_mean": null}
+                "live": {"state": "reading", "generated": 0, "tok_s": null, "tok_s_mean": null, "prefill_tok_s_mean": 137.4}
             }"#,
         )
         .unwrap();
         let (tps, model, eng) = parse_strata_metrics(&reading, &mut prev, now);
-        assert_eq!(tps, 0.0);
+        assert_eq!(tps, 137.4);
         assert_eq!(model.as_deref(), Some("Qwen4-35B-A3B-Balanced.strata"));
         assert_eq!(eng.as_deref(), Some("Strata"));
         assert!(prev.is_none());
