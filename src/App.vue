@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
-import { check } from '@tauri-apps/plugin-updater';
+import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
 import {
@@ -68,36 +68,58 @@ watch(reportViewMode, (mode) => {
 const appVersion = ref('');
 type UpdateState = 'idle' | 'checking' | 'available' | 'downloading' | 'up-to-date' | 'error';
 const updateState = ref<UpdateState>('idle');
-const pendingUpdate = ref<{ version: string; downloadAndInstall: () => Promise<void> } | null>(null);
+const pendingUpdate = shallowRef<Update | null>(null);
+const updateError = ref('');
+
+function clearPendingUpdate() {
+  const previous = pendingUpdate.value;
+  pendingUpdate.value = null;
+  if (previous) {
+    previous.close().catch(() => {});
+  }
+}
 
 onMounted(async () => {
   appVersion.value = await getVersion().catch(() => '');
   checkForUpdate();
 });
 
+onUnmounted(() => {
+  clearPendingUpdate();
+});
+
 async function checkForUpdate() {
   updateState.value = 'checking';
+  updateError.value = '';
   try {
     const update = await check();
+    clearPendingUpdate();
     if (update) {
-      pendingUpdate.value = { version: update.version, downloadAndInstall: update.downloadAndInstall };
+      pendingUpdate.value = update;
       updateState.value = 'available';
     } else {
       updateState.value = 'up-to-date';
     }
-  } catch {
+  } catch (err) {
     // Pas de réseau, endpoint non configuré, etc. : on reste discret
+    console.error('[updater] Échec de vérification de mise à jour :', err);
+    updateError.value = err instanceof Error ? err.message : String(err);
     updateState.value = 'error';
   }
 }
 
 async function installUpdate() {
-  if (!pendingUpdate.value) return;
+  const update = pendingUpdate.value;
+  if (!update) return;
   updateState.value = 'downloading';
+  updateError.value = '';
   try {
-    await pendingUpdate.value.downloadAndInstall();
+    await update.downloadAndInstall();
+    pendingUpdate.value = null;
     await relaunch();
-  } catch {
+  } catch (err) {
+    console.error("[updater] Échec d'installation de la mise à jour :", err);
+    updateError.value = err instanceof Error ? err.message : String(err);
     updateState.value = 'error';
   }
 }
@@ -703,7 +725,11 @@ function lineClass(line: string) {
           <Sparkles class="w-3 h-3" />
           Mettre à jour vers v{{ pendingUpdate.version }}
         </button>
-        <span v-else-if="updateState !== 'idle'" class="flex items-center gap-1">
+        <span
+          v-else-if="updateState !== 'idle'"
+          class="flex items-center gap-1"
+          :title="updateState === 'error' && updateError ? updateError : undefined"
+        >
           <Loader2 v-if="updateState === 'checking' || updateState === 'downloading'" class="w-3 h-3 animate-spin" />
           <CheckCircle2 v-else-if="updateState === 'up-to-date'" class="w-3 h-3 text-emerald-500" />
           <AlertTriangle v-else class="w-3 h-3 text-amber-500" />
