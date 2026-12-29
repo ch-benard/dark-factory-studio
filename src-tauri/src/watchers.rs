@@ -174,7 +174,9 @@ fn normalize_base_url(raw: &str) -> String {
 
 fn infer_engine_name(id: &str, display_name: Option<&str>) -> Option<String> {
     let combined = format!("{} {}", id, display_name.unwrap_or("")).to_lowercase();
-    if combined.contains("strata") {
+    if combined.contains("basalt") {
+        Some("Basalt".to_string())
+    } else if combined.contains("strata") {
         Some("Strata".to_string())
     } else if combined.contains("llama") {
         Some("Llama.cpp".to_string())
@@ -301,7 +303,11 @@ where
     let Ok(root) = serde_json::from_str::<Value>(&cleaned) else {
         return Vec::new();
     };
-    let Some(providers) = root.get("provider").and_then(|v| v.as_object()) else {
+    let Some(providers) = root
+        .get("provider")
+        .or_else(|| root.get("providers"))
+        .and_then(|v| v.as_object())
+    else {
         return Vec::new();
     };
 
@@ -313,6 +319,8 @@ where
         let base_raw = pobj
             .pointer("/options/baseURL")
             .or_else(|| pobj.pointer("/options/baseUrl"))
+            .or_else(|| pobj.pointer("/settings/baseURL"))
+            .or_else(|| pobj.pointer("/settings/baseUrl"))
             .and_then(|v| v.as_str())?;
         let base_url = normalize_base_url(base_raw);
         if base_url.is_empty() {
@@ -320,6 +328,7 @@ where
         }
         let api_key = pobj
             .pointer("/options/apiKey")
+            .or_else(|| pobj.pointer("/settings/apiKey"))
             .and_then(|v| v.as_str())
             .and_then(&mut *resolve_key)
             .or_else(|| fallback_key.clone());
@@ -420,8 +429,14 @@ fn load_inference_targets(project_path: Option<&PathBuf>) -> Vec<InferenceTarget
         }
     }
 
-    // Repli si aucun opencode.jsonc/opencode.json n'est trouvé : Strata (:8081) puis Llama.cpp (:8080)
+    // Repli si aucun opencode.jsonc/opencode.json n'est trouvé : Basalt (:8090), Strata (:8081), Llama.cpp (:8080)
     vec![
+        InferenceTarget {
+            base_url: "http://192.168.1.133:8090".to_string(),
+            api_key: fallback_key.clone(),
+            engine_hint: Some("Basalt".to_string()),
+            expected_model: None,
+        },
         InferenceTarget {
             base_url: "http://192.168.1.133:8081".to_string(),
             api_key: fallback_key.clone(),
@@ -454,6 +469,11 @@ fn parse_health_response(status_ok: bool, body: &str, engine_hint: Option<&str>)
         {
             info.online = false;
         }
+        if let Some(loading) = val.get("loading").and_then(|v| v.as_bool())
+            && loading
+        {
+            info.online = false;
+        }
         if let Some(st) = val.get("status").and_then(|v| v.as_str()) {
             let st_low = st.to_lowercase();
             if st_low != "ok" && st_low != "healthy" {
@@ -461,8 +481,8 @@ fn parse_health_response(status_ok: bool, body: &str, engine_hint: Option<&str>)
             }
         }
         if let Some(svc) = val.get("service").and_then(|v| v.as_str()) {
-            if svc.eq_ignore_ascii_case("strata") {
-                info.engine = Some("Strata".to_string());
+            if let Some(known) = infer_engine_name(svc, None) {
+                info.engine = Some(known);
             } else if !svc.is_empty() && info.engine.is_none() {
                 info.engine = Some(svc.to_string());
             }
@@ -477,7 +497,7 @@ fn parse_health_response(status_ok: bool, body: &str, engine_hint: Option<&str>)
     info
 }
 
-fn parse_strata_metrics(
+fn parse_json_metrics(
     json: &Value,
     prev_generated: &mut Option<(u64, Instant)>,
     now: Instant,
@@ -488,17 +508,13 @@ fn parse_strata_metrics(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    // Ne remplace le nom du moteur que si le champ identifie explicitement un moteur connu
+    // (sur Basalt, `/engine/engine` contient un numéro de version comme "0.11.0").
     let engine = json
         .pointer("/engine/engine")
         .or_else(|| json.pointer("/engine/version"))
         .and_then(|v| v.as_str())
-        .map(|s| {
-            if s.to_lowercase().contains("strata") {
-                "Strata".to_string()
-            } else {
-                s.to_string()
-            }
-        });
+        .and_then(|s| infer_engine_name(s, None));
 
     let mut tps = 0.0;
     if let Some(live) = json.get("live").and_then(|v| v.as_object()) {
@@ -1279,17 +1295,16 @@ pub fn start_telemetry_watcher(app: AppHandle) {
                                 && (json.get("live").is_some() || json.get("engine").is_some())
                             {
                                 is_strata_metrics = true;
-                                let (strata_tps, strata_model, strata_engine) =
-                                    parse_strata_metrics(
-                                        &json,
-                                        &mut strata_prev_generated,
-                                        Instant::now(),
-                                    );
-                                tps = strata_tps;
-                                if let Some(m) = strata_model {
+                                let (json_tps, json_model, json_engine) = parse_json_metrics(
+                                    &json,
+                                    &mut strata_prev_generated,
+                                    Instant::now(),
+                                );
+                                tps = json_tps;
+                                if let Some(m) = json_model {
                                     model = m;
                                 }
-                                if let Some(eng) = strata_engine {
+                                if let Some(eng) = json_engine {
                                     engine = Some(eng);
                                 }
                             } else {
@@ -1519,7 +1534,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let (tps, model, eng) = parse_strata_metrics(&reading, &mut prev, now);
+        let (tps, model, eng) = parse_json_metrics(&reading, &mut prev, now);
         assert_eq!(tps, 137.4);
         assert_eq!(model.as_deref(), Some("Qwen4-35B-A3B-Balanced.strata"));
         assert_eq!(eng.as_deref(), Some("Strata"));
@@ -1533,7 +1548,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let (tps2, _, _) = parse_strata_metrics(&decoding, &mut prev, now);
+        let (tps2, _, _) = parse_json_metrics(&decoding, &mut prev, now);
         assert_eq!(tps2, 21.4);
         assert!(prev.is_some());
 
@@ -1546,8 +1561,61 @@ mod tests {
         )
         .unwrap();
         let (tps3, _, _) =
-            parse_strata_metrics(&decoding_delta, &mut prev, now + Duration::from_secs(2));
+            parse_json_metrics(&decoding_delta, &mut prev, now + Duration::from_secs(2));
         assert_eq!(tps3, 20.0);
+    }
+
+    #[test]
+    fn supports_basalt_providers_settings_schema_health_and_metrics() {
+        let cfg = r#"{
+            "model": "basalt/qwen4",
+            "providers": {
+                "basalt": {
+                    "name": "Basalt Minis-forum (Qwen4)",
+                    "settings": {
+                        "baseURL": "http://192.168.1.133:8090/v1",
+                        "apiKey": "test-basalt-key"
+                    }
+                }
+            }
+        }"#;
+
+        let targets = parse_opencode_config_targets(cfg, |raw| Some(raw.into()), None);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].base_url, "http://192.168.1.133:8090");
+        assert_eq!(targets[0].api_key.as_deref(), Some("test-basalt-key"));
+        assert_eq!(targets[0].engine_hint.as_deref(), Some("Basalt"));
+        assert_eq!(targets[0].expected_model.as_deref(), Some("qwen4"));
+
+        let health_ok = parse_health_response(
+            true,
+            r#"{"status":"ok","loaded":true,"loading":false,"model":"qwen4","service":"basalt"}"#,
+            None,
+        );
+        assert!(health_ok.online);
+        assert_eq!(health_ok.engine.as_deref(), Some("Basalt"));
+        assert_eq!(health_ok.model.as_deref(), Some("qwen4"));
+
+        let health_loading = parse_health_response(
+            true,
+            r#"{"status":"ok","loaded":true,"loading":true,"model":"qwen4","service":"basalt"}"#,
+            None,
+        );
+        assert!(!health_loading.online);
+
+        let basalt_metrics: Value = serde_json::from_str(
+            r#"{
+                "engine": {"model": "qwen4", "engine": "0.11.0"},
+                "live": {"state": "generating", "generated": 66, "tok_s": 79.0, "prefill_tok_s_mean": 3605.4}
+            }"#,
+        )
+        .unwrap();
+        let mut prev = None;
+        let (tps, model, eng) = parse_json_metrics(&basalt_metrics, &mut prev, Instant::now());
+        assert_eq!(tps, 79.0);
+        assert_eq!(model.as_deref(), Some("qwen4"));
+        // Ne doit pas écraser "Basalt" par le numéro de version "0.11.0"
+        assert_eq!(eng, None);
     }
 
     #[test]
