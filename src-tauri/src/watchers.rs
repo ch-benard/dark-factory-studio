@@ -303,13 +303,13 @@ where
     let Ok(root) = serde_json::from_str::<Value>(&cleaned) else {
         return Vec::new();
     };
-    let Some(providers) = root
-        .get("provider")
-        .or_else(|| root.get("providers"))
-        .and_then(|v| v.as_object())
-    else {
+    let provider_maps: Vec<&serde_json::Map<String, Value>> = ["provider", "providers"]
+        .into_iter()
+        .filter_map(|key| root.get(key).and_then(|v| v.as_object()))
+        .collect();
+    if provider_maps.is_empty() {
         return Vec::new();
-    };
+    }
 
     let build_target = |pid: &str,
                         pobj: &Value,
@@ -345,7 +345,7 @@ where
     // l'état « MinisForum » reflète ainsi le moteur qui fait réellement tourner le modèle chargé.
     if let Some(model_spec) = root.get("model").and_then(|v| v.as_str())
         && let Some((provider_id, model_id)) = model_spec.split_once('/')
-        && let Some(pobj) = providers.get(provider_id)
+        && let Some(pobj) = provider_maps.iter().find_map(|m| m.get(provider_id))
         && let Some(target) = build_target(
             provider_id,
             pobj,
@@ -358,9 +358,11 @@ where
 
     // Sinon, repli sur l'ensemble des providers locaux déclarés.
     let mut targets = Vec::new();
-    for (pid, pobj) in providers {
-        if let Some(target) = build_target(pid, pobj, None, &mut resolve_key) {
-            targets.push(target);
+    for providers in provider_maps {
+        for (pid, pobj) in providers {
+            if let Some(target) = build_target(pid, pobj, None, &mut resolve_key) {
+                targets.push(target);
+            }
         }
     }
     targets
@@ -1586,6 +1588,25 @@ mod tests {
         assert_eq!(targets[0].api_key.as_deref(), Some("test-basalt-key"));
         assert_eq!(targets[0].engine_hint.as_deref(), Some("Basalt"));
         assert_eq!(targets[0].expected_model.as_deref(), Some("qwen4"));
+
+        // Config mixte contenant à la fois `provider` et `providers`
+        let mixed_cfg = r#"{
+            "model": "basalt/qwen4",
+            "provider": {
+                "minisforum-strata": {
+                    "options": { "baseURL": "http://192.168.1.133:8081/v1" }
+                }
+            },
+            "providers": {
+                "basalt": {
+                    "settings": { "baseURL": "http://192.168.1.133:8090/v1" }
+                }
+            }
+        }"#;
+        let mixed_targets = parse_opencode_config_targets(mixed_cfg, |raw| Some(raw.into()), None);
+        assert_eq!(mixed_targets.len(), 1);
+        assert_eq!(mixed_targets[0].base_url, "http://192.168.1.133:8090");
+        assert_eq!(mixed_targets[0].engine_hint.as_deref(), Some("Basalt"));
 
         let health_ok = parse_health_response(
             true,
